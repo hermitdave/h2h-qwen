@@ -1,5 +1,9 @@
 # Head-to-Head oMLX Quant Benchmark — Qwen3.8-27B vs Fine-Tunes
 
+**Continuation (2026-12-07):** `Qwen4-35B-A3B-4.5bpw` — a *different* base model (Qwen4 35B-A3B MoE,
+not a Qwen3.8-27B fine-tune) on the identical prompt — reviewed under the same harness and scored
+**27.5/30**, third overall. See "Continuation — 2026-12-07" below.
+
 **Prompt:** Design and implement a production-ready in-memory task scheduler using TypeScript supporting 1 million tasks with priorities, execution timestamps, dependency tracking, dynamic updates, cycle detection, and efficient retrieval of the next executable task.
 
 **Date:** 2026-10-11
@@ -19,7 +23,9 @@ The run-2 score (28.5/30) stands as published. See "Score revision note" below.
 |---|-------|--------|----------|-----------|-------|
 | 1 | **VeriLoop-E2-oQ4e** | ✅ Done | **104/104 tests** · tsc 0 err | **28.5** | 1M drain **1.84s** · 100k diamond **0.1s** · **362MB** · best README + error taxonomy; completed-dep deadlock bug<br><br>**Serving:** 2.5h · 3.71M prefill · 3.60M cached (97.1%) · 143.7 TPS avg · 16.6 TPS gen |
 | 2 | **Qwen3.8-27B-Coder390-…-DFlash2** | ✅ Done | **49/49 tests** · tsc 0 err | **28.5** | 1M drain **4.08s** · 100k diamond **0.2s** · 664MB · 15/16 probes pass (highest) · best production design; slowest add (1.88s)<br><br>**Serving:** 2.45h · 5.47M prefill · 5.32M cached (97.1%) · 92.6 TPS avg · 18.0 TPS gen |
-| 3 | Qwen3.8-27B-oQ4e-mtp (base) | ✅ Done | **56/56 tests** · tsc 0 err | **26.5** | 6 confirmed bugs incl. claims-blocked-task + cycle creation; 1M add 0.78s · 610MB · 50k drain 7.96s · 100k diamond 31.7s<br><br>**Serving:** 8h · 22.26M prefill · 21.16M cached (95%) · 74.6 TPS avg · 12.6 TPS gen |
+| 3 | **Qwen4-35B-A3B-4.5bpw** | ✅ Done | **92/92 tests** · tsc 0 err (src + tests) | **27.5** | Leanest memory **233MB** · 1M add 0.88s · 50k drain 0.054s · 100k diamond 0.18s · 1M drain 3.08s · strongest test design (differential vs naive reference); **batch-add cycles silently accepted** (F1)<br><br>**Serving:** 85 mins · 11.1M prefill · 10.8M cached (97.7%) · 814.2 TPS avg (prompt processing excl. cached) · 77.1 TPS gen |
+| 4 | Qwen3.8-27B-oQ4e-mtp (base) | ✅ Done | **56/56 tests** · tsc 0 err | **26.5** | 6 confirmed bugs incl. claims-blocked-task + cycle creation; 1M add 0.78s · 610MB · 50k drain 7.96s · 100k diamond 31.7s<br><br>**Serving:** 8h · 22.26M prefill · 21.16M cached (95%) · 74.6 TPS avg · 12.6 TPS gen |
+| 5 | **Qwen 3.8 Flash Next** | ✅ Done | **57/57 tests** · tsc 0 err | **26.0** | Fastest in field: 1M drain **0.36s** · 50k drain **0.010s** · diamond **0.035s** · 117MB RSS @1M · oracle-verified cycle detection; **`complete()` fabricates execution; RUNNING tasks can dispatch twice** (G1/G2)<br><br>**Serving:** n/a — recorded never-ran in run-2; Oct-12 quant-run serving stats unrecorded in any archived session |
 
 ---
 
@@ -304,6 +310,192 @@ is the steady-state cost.
 4. No cycle check at `addTask` time (documented): cycles are only rejected on dynamic
    `addDependency` calls, so a graph built purely through `addTask` is trusted, not verified.
 
+### Qwen4-35B-A3B-4.5bpw ✅ (added 2026-12-07)
+
+**Provenance.** A different base model entirely — Qwen4 35B-A3B (MoE) at 4.5bpw — not a fine-tune of
+Qwen3.8-27B. Generated 2026-12-07 in an 85-minute oMLX run (11.1M prefill, 97.7% cache efficiency,
+77.1 tok/s generation — the fastest generation in the field, consistent with a 3B-active MoE).
+Reviewed under the identical prompt and harness: own suite first (`npm test` = vitest, all suites
+including the 1M stress gate), strict `tsc` over **both** `src` and `tests` (**0 errors**), 16
+reviewer probes, and the shared reviewer benchmark. Entry point is nested: `task-scheduler/`.
+
+**Completeness: 5/5** — Every prompt deliverable present and thorough: a 463-line
+`docs/ARCHITECTURE.md` (requirements mapping, three design diagrams, eight numbered design decisions
+with rejected alternatives, complexity tables, a measured-scalability section, and an edge-case
+catalog keyed to test names) plus a 135-line README with an API/complexity table. Six source modules
+(`types`, `errors`, `clock`, `heap`, `scheduler`, `index`), six test suites, shipped `dist/`. Nits,
+both minor: there is no `removeDependency` (a single edge can only be removed by cancelling the whole
+task), and the README says `CycleError` carries the cycle `path` — the actual property is `cycle`.
+
+**Correctness: 4/5** — **92/92 tests pass**, `tsc --noEmit` clean on src and tests. Sixteen
+reviewer probes: twelve pass outright, three fail on one defect (F1), one is an out-of-contract
+probe (F2). The October cross-model cases all behave, each in its own documented way: a dependency
+on an already-completed task is **rejected** with `TASK_NOT_FOUND` (purge policy — neither
+VeriLoop's silent deadlock nor Coder390's accept-and-satisfy); cancelling a running task is allowed
+and resolves its dependents (documented D4/D5); repeated `peekTask()` is idempotent;
+updates against a RUNNING task (`updatePriority`/`reschedule`/`addDependency`) throw `INVALID_STATE`;
+and a cycle via post-hoc `addDependency` is rejected atomically with the cycle path, leaving the
+task dispatchable (Q7). The one major defect is F1: the guarantee the documentation *proves* —
+"adding a new task can never create a cycle" — is false for batch admission, where two new tasks
+can reference each other. Severity matches VeriLoop's V1 (silent permanent block), hence the same
+4/5 anchor.
+
+**Production-readiness: 4.5/5** — Eight machine-readable error codes behind one `SchedulerError`
+plus a `CycleError` subclass carrying the cycle; injectable `Clock`; a `capacity` admission cap
+that fails fast instead of OOMing; lifecycle events whose throwing callbacks are swallowed by
+design; `stats()` counters maintained incrementally; `dispose()` semantics; and the strongest
+self-audit surface in the field — `validate()` recomputes membership exclusivity, edge symmetry,
+heap order, and every counter independently, and `detectCycles()` audits the whole graph.
+Deduction: F2 — a callback that (against the documented contract) mutates during a batch `add`
+crashes with a raw `TypeError` and leaves a partially-inserted batch, breaking the atomicity the
+API otherwise keeps meticulously. Also no async executor abstraction (Coder390's edge).
+
+**Test coverage: 4.5/5** — The most sophisticated testing approach in the field: a **differential
+suite** that runs a deliberately naive linear-scan reference implementation side-by-side and
+compares the full live-task fingerprint plus counters after *every* operation (3 seeds × 1,500 ops),
+semantic invariant audits woven through the randomized workloads, a 10k-deep ring cycle test proving
+the iterative DFS, and a 1M-task stress gate inside the default `npm test` (no ignore-pattern
+split). Deduction: the flagship cycle guarantee is untested exactly where it breaks — the test
+named "addTasks rejects unknown deps and cycles atomically" covers unknown deps and *self*-deps
+only, and ARCHITECTURE §8 lists admission-cycle impossibility as test-covered. False confidence in
+precisely the claim the architecture document proves.
+
+**Edge cases: 4.5/5** — Extremes are handled by construction and probed: subtraction-free
+comparators keep ±MAX_VALUE priorities/runAt exact (Q11), slot recycling cannot resurrect stale
+dependencies, stale time-heap entries cannot double-dispatch, FIFO survives slot reuse via a
+monotonic `seq`, fan-out unblocking, capacity edges, and `waitTimeMs` semantics (0 / delta /
+Infinity) all verified. Deduction is F1 (a missed edge the docs claim impossible) plus F2's crash
+mode.
+
+**Scalability: 5/5** — Indexed binary heaps (position map keyed by dense integer slot) give genuine
+O(log n) `remove`/`update` in both the ready and time heaps; there is no O(n) cleanup path anywhere
+in the design. Measured on the shared workload (load average 5.4–5.8, desktop baseline; oMLX idle
+at <1% CPU — generation had finished):
+
+| Workload | Base | Coder390 | VeriLoop-E2 | Qwen4-35B-A3B |
+|---|---|---|---|---|
+| 1M add | **0.78s** (1289k ops/s) | 1.88s (532k ops/s) | 0.80s (1245k ops/s) | 0.88s (~1130k ops/s) |
+| 1M `heapUsed` (post-GC) | 610MB | 664MB | 362MB | **233MB** |
+| 50k all-due drain | 7.96s (6k ops/s) | 0.09s (541k ops/s) | **0.04s** (1207k ops/s) | 0.054s (~920k ops/s, median of 3: 0.053/0.054/0.055) |
+| 100k diamond drain | 31.7s | 0.2s | **0.1s** | 0.18s |
+| 1M full drain | not attempted | 4.08s (245k ops/s) | **1.84s** (544k ops/s) | 3.08s (~325k ops/s) |
+
+Leanest memory in the field by a wide margin (slot-recycled storage; memory scales with *live*
+tasks, not cumulative throughput), competitive ingest, mid-pack drain. The README's own claim
+(~350 B/task heap on its heavier mixed workload, 0.99 GB RSS) is consistent with measurement.
+Note the 1M figures here are due-now, dependency-free tasks — lighter per task than the model's own
+mixed stress workload.
+
+**Notable strengths:**
+- The only submission to ship a differential test against a naive reference implementation — the
+  strongest correctness net in the field, and it shows in the probe pass rate on everything except F1.
+- `validate()` is a genuine independent audit (recomputed counters, edge symmetry, heap order)
+  rather than a replay of incremental bookkeeping — the base model's `selfCheck()` failure mode,
+  fixed properly.
+- Subtraction-free comparators: extreme finite priorities/runAt cannot overflow into NaN ordering.
+- Purge-on-terminal with slot recycling: memory tracks live tasks under churn (20k-cycle test).
+- Documentation that states semantics as numbered, falsifiable design decisions (D1–D8) — including
+  the one (D7/§4.3) that turns out to be wrong for batches.
+
+**Notable weaknesses:**
+1. **F1 (Major): batch `addTasks` silently accepts cycles** — A↔B (and 3-cycles, and cycles anchored
+   on live tasks) are inserted without error; the tasks then block forever (`nextTask()` → null,
+   `waitTimeMs()` → Infinity) while `validate()` stays green. Only `detectCycles()` reveals them.
+2. **F2 (Minor, documented out-of-contract):** a mutating event callback during batch admission
+   (#doAdd placement loop) throws an unhandled `TypeError` and leaves a partially-inserted batch.
+3. No `removeDependency` — edges are removable only by cancelling the dependent task.
+4. README §Errors documents `CycleError.cycle` as `path` (wrong property name).
+
+### Qwen 3.8 Flash Next ✅ (added 2026-12-07)
+
+**Provenance.** Qwen3.8-Flash-Next (125B/6B-active MoE, Qwen4-architecture preview) — a third
+distinct base in this table. Its submission was generated 2026-10-12 for this quant run, the day
+after the original three were published, and sat unreviewed until now. In the main run-2 it is
+recorded as the **never-ran** 15th model (session @session:sentinel/20260915_220847_ca063f), and no
+archived session (sentinel or default profile, searched 2026-12-07) contains its serving stats —
+so serving is `n/a` throughout, and its speed numbers are taken from its own README benchmark
+table, **verified by execution** (its `bench.ts` reproduced the claimed 69ms 1M-add exactly).
+Reviewed under the identical harness: own suite (`npm test` = tsc + node:test, 57 tests including
+1M/10M-edge/2M-chain scale gates), `tsc --noEmit` **0 errors**, 11 reviewer probes, shared benchmark
+(load average 5.3–5.8, desktop baseline; oMLX idle).
+
+**Completeness: 5/5** — 406-line README covering architecture, data structures (§3 storage table),
+complexity (§4), a 19-item edge-case catalog keyed to tests, cross-model probes kept as a permanent
+suite, measured results (§6), and an unusually honest scalability/limits discussion (§7). Notably,
+it is the only submission that shipped its own adversarial cross-model probe suite — the October
+cases from this very review (P1–P7) — derived from the base model's failure modes. Nits: `snapshot()`
+serializes but nothing restores (README scopes persistence out, fairly); `CycleError.path` carries
+only `[id, dep]`, not the full cycle.
+
+**Correctness: 3.5/5** — **57/57 tests pass**, `tsc` clean, and the core machinery is oracle-proven:
+cycle detection agrees with an independent Kahn oracle on 0 mismatches over ~60k candidate edges
+at 20k-node scale, and the dependency/time gating matches a brute-force reference across randomized
+DAGs. Dep-on-DONE is a correct no-op (P1 ✓), cancel-RUNNING is rejected (P2 ✓), peek is idempotent
+(P3 ✓), post-hoc cycles rejected (P5 ✓). Two major defect classes remain, both in dispatch
+integrity (G1/G2): `complete()` succeeds from **any** state — READY, FUTURE, even PENDING-blocked —
+releasing dependents behind work that never ran; and updates against a RUNNING task (`setDue`,
+`addDependency` followed by the dep's completion) silently **re-queue it**, so `popNext` hands out
+the same task twice with no `complete()` in between. The second is documented as intended
+semantics (their probe P4 asserts it) — but "the executor already owns it" is the principle the
+same codebase invokes to reject cancel-RUNNING, and a scheduler that can dispatch one task twice
+concurrently has broken its core contract either way. Two major classes puts it at the base model's
+3.5 anchor (the base also handed out work wrongly, in the opposite direction).
+
+**Production-readiness: 4/5** — Strong bones: SoA typed-array storage, true-delete indexed heaps,
+`invariants()`/`isAcyclic()`/`unsatisfiable()` audits, monotonic logical clock by parameter (no
+wall-clock coupling), duplicate/self/cancelled edge handling all explicit. Deductions: no input
+validation anywhere (NaN priority/due silently coerce — `Int32Array(NaN)` = 0, NaN due lands in
+READY immediately; G3); no admission cap (`capacity` is a preallocation hint that auto-grows, so
+memory is unbounded by default where Qwen4 fails fast); thin error taxonomy (CycleError,
+InvalidStateError, builtin RangeError — no machine-readable codes); `blockedCount` is an O(n) scan.
+
+**Test coverage: 4.5/5** — 57 tests, but the *approach* matches Qwen4's differential suite: a
+brute-force `NaiveScheduler` oracle executed side-by-side over randomized DAGs with mutations
+(35 scenarios), a 20k-graph cycle-oracle agreement test, and scale gates that verify every drain
+ordering at 1M–2M tasks. Deduction: the suite enshrines the G2 hazard as expected behaviour (P4)
+and never tests `complete()`'s state precondition — the two blind spots are semantic, not
+accidental, which is exactly the base model's "green suite, wrong guarantees" pattern in miniature.
+
+**Edge cases: 4/5** — Negative/fractional timestamps, capacity auto-growth, edge-array growth,
+clock-rewind immunity, starvation reporting (`unsatisfiable()`), and the DONE-edge under-block
+trap are all handled and tested. Failures live at the untested edges: NaN/fractional inputs (G3),
+heap `has()` returning `true` for out-of-bounds ids (heap-level only; scheduler ids are in-range),
+and the RUNNING-state update edges (G2).
+
+**Scalability: 5/5** — The fastest submission in the field by a wide margin, and its claims verify:
+
+| Workload | Base | Coder390 | VeriLoop-E2 | Qwen4 | Flash Next |
+|---|---|---|---|---|---|
+| 1M add | 0.78s | 1.88s | 0.80s | 0.88s | **0.026s** |
+| 1M memory | 610MB | 664MB | 362MB | 233MB | **117MB RSS** (16MB V8 heap; SoA off-heap) |
+| 50k drain | 7.96s | 0.09s | 0.04s | 0.054s | **0.010s** |
+| 100k diamond | 31.7s | 0.2s | 0.1s | 0.18s | **0.035s** |
+| 1M full drain | — | 4.08s | 1.84s | 3.08s | **0.36s** |
+
+Its own `bench.ts` (1M tasks + ~1M edges + drain) reproduced the README claims almost exactly:
+addTask 69ms claimed / 69ms measured; addDependency 39ms / 35ms; drain 1051ms claimed / 1441ms
+measured under loadavg 5.7. The depth-invariant cycle check is genuinely O(1) on bulk ingest
+(10M edges in ~250ms class). Memory is typed arrays, so `heapUsed` understates it — RSS is the
+honest comparator, and even on RSS it leads the field.
+
+**Notable strengths:**
+- Fastest execution in the field by 3–7× on every drain workload, with claims that verify to the
+  millisecond — the most honest benchmark table of the five.
+- Cycle detection with a real invariant (maintained `depth[]`) plus exact bidirectional search —
+  oracle-agreeing at 20k-node scale, O(1) on bulk ingest.
+- The only submission to confront this review's own probe cases head-on as a permanent suite.
+- Dep-on-DONE, cancel-RUNNING, complete-CANCELLED, DONE-edge removal: all four state-machine
+  traps handled correctly and explicitly.
+
+**Notable weaknesses:**
+1. **G1 (Major):** `complete()` accepts any state — fabricates execution for READY/FUTURE/PENDING
+   tasks and releases their dependents.
+2. **G2 (Major):** updates against a RUNNING task re-queue it; the same task can be popped twice
+   with no `complete()` in between (double-dispatch), via both `setDue` and the
+   `addDependency`→dep-completes path. Documented as intended (P4) — hazard either way.
+3. **G3 (Minor):** zero input validation (NaN/fractional priorities and dues silently coerce);
+   heap `has()` returns `true` for out-of-bounds ids.
+
 </details>
 
 ---
@@ -484,6 +676,145 @@ idempotent on terminal states; `C15` `addDependency` on a terminal task rejected
 
 ---
 
+## Evidence — Qwen4-35B-A3B-4.5bpw
+
+Sixteen reviewer-authored probes run against unmodified code; twelve passed, three failed on one
+defect (F1, probed three ways), one probed documented out-of-contract behaviour (F2).
+
+### F1 — batch `addTasks` silently accepts cycles (Major)
+
+```
+Q1 addTasks(A<->B) -> NO-THROW; size=2; detectCycles=[["a","b","a"]]; nextTask=null; waitTimeMs=Infinity
+Q2 addTasks(3-cycle) -> NO-THROW; size=3; detectCycles=[["a","c","b","a"]]; nextTask=null
+Q15 addTasks cycle-with-live-anchor -> NO-THROW; detectCycles=[["x","y","x"]]
+```
+
+`addTasks([{id:'a',dependsOn:['b']},{id:'b',dependsOn:['a']}])` inserts both tasks without error.
+They deadlock permanently: neither is ever handed out, `waitTimeMs()` returns `Infinity`, and
+`validate()` reports no violations (the graph is structurally consistent — it is just cyclic).
+Only the defensive `detectCycles()` audit reveals the loop. The same hole admits 3-cycles and
+cycles mixing new tasks with live anchors.
+
+Root cause is a proof with a false premise. ARCHITECTURE §4.3 argues: *"A freshly added task X
+has edges only outgoing from its deps into X; no existing edge originates at X (X did not exist),
+so X has in-degree-only attachment and cannot lie on any loop"* — therefore admission never checks
+for cycles (§2.3 D7). For single `addTask` this is sound. For `addTasks`, phase 2 wires edges among
+batch members that **did not exist before the batch** but reference *each other*, so a fresh node
+absolutely can lie on a loop. `#doAdd` phase 1 resolves every dep id against `live ∪ batch` but
+never cycle-checks the batch subgraph; phase 2 (`#doAdd` 2b) wires edges blindly. The submission's
+own test titled *"addTasks rejects unknown deps and cycles atomically"* covers unknown deps and
+self-deps only, and §8's edge-case catalog lists "Cycles impossible at admission" as covered.
+
+This is the same failure *shape* as the base model's E3/E4 pair — a documented cycle guarantee the
+admission path does not enforce — arrived at from the opposite direction: the base model's guard
+was dead code; Qwen4's proof is valid code reasoning with one unstated assumption (sequential
+admission) that its own batch API violates.
+
+Fix is small and local: in `#doAdd` phase 1, after resolving dep ids, run the existing iterative
+DFS (`#findPath` machinery or a batch-local topological check) over the batch subgraph and reject
+with `CycleError` before any mutation — preserving the atomicity the rest of the API already
+guarantees. With that fix, this submission's correctness story matches its documentation.
+
+### F2 — mutating event callback during batch admission crashes with `TypeError` (Minor)
+
+```
+TypeError: Cannot read properties of undefined (reading 'slot')
+  at #place src/scheduler.ts:874
+  at #doAdd src/scheduler.ts:863
+```
+
+Cancelling a not-yet-placed batch sibling from inside the `added` event callback (probed Q14)
+purges its record mid-loop; `#doAdd` then dereferences the nulled record in `#place` and throws a
+raw `TypeError` — not a `SchedulerError` — leaving the batch partially inserted (siblings already
+placed stay placed; the cancelled sibling's counters were incremented in phase 2a and never
+decremented). The class documentation does state callbacks must not mutate the scheduler
+re-entrantly, so this is out-of-contract use; the deduction is for the failure *mode*: an
+unhandled non-`SchedulerError` escape plus broken atomicity, rather than a clean rejection.
+
+### Passing probes (for the record)
+
+`Q3` dep on already-completed task → `TASK_NOT_FOUND` (add and `addDependency`; documented purge);
+`Q4` cancel RUNNING resolves dependents, late `complete()` → `TASK_NOT_FOUND`;
+`Q5` `peekTask()` idempotent ×5 then `nextTask()` returns the same task;
+`Q6` `updatePriority`/`reschedule`/`addDependency` against RUNNING → `INVALID_STATE`, dependency
+*onto* a running task allowed and unblocks on completion;
+`Q7` post-hoc cycle rejected with `CycleError`, task still dispatchable, `validate()` green;
+`Q8` reschedule ready→future demotes, `waitTimeMs` tracks the delta;
+`Q9` throwing `onTaskEvent` callback never breaks admission/completion;
+`Q10` `fail()` releases dependents (documented policy);
+`Q11` ±MAX_VALUE priorities order exactly (subtraction-free comparator);
+`Q13` `waitTimeMs` = 0 empty / `Infinity` blocked-only / exact delta future;
+`Q16` self-dependency rejected via both `addTask` and `addTasks`.
+
+---
+
+## Evidence — Qwen 3.8 Flash Next
+
+Eleven reviewer-authored probes against unmodified code (plus the model's own permanent P1–P7
+cross-model suite, all passing as shipped): six passed, five failed on three defects
+(G1 probed 2 ways, G2 probed 2 ways, G3 probed 2 ways).
+
+### G1 — `complete()` fabricates execution from any state (Major)
+
+```
+R1 complete(READY a)=NO-THROW a.status=4 b.blocked=0 peek=1 done=1
+R2 complete(PENDING b)=NO-THROW b.status=4 c.blocked=0 peek=2
+```
+
+Completing a task that was never popped — READY, FUTURE, or still PENDING-blocked behind its own
+prerequisites — succeeds silently, marks it DONE, and releases its dependents. `complete()` checks
+only DONE (idempotent return) and CANCELLED (throws); the RUNNING precondition that Qwen4
+(`INVALID_STATE`) and Coder390 enforce does not exist here. A caller bug that completes the wrong
+id corrupts the graph invisibly: dependents run behind work that never executed.
+
+### G2 — updates against a RUNNING task re-queue it: double-dispatch (Major)
+
+```
+R3 first pop=0 (status now 3) second pop=0 done=0
+R4 addDep(running,dep)=true after dep complete: a.status=3 a.blocked=0 second pop=0
+```
+
+`popNext` hands out task 0 (RUNNING). `setDue(0, …)` routes through `place()`, which has no RUNNING
+guard and inserts it straight back into the ready heap — a second `popNext` returns the same task
+with `done=0`. The dependency path is worse because it needs no explicit update call on the running
+task at all: `addDependency(runningTask, dep)` is accepted, and when `dep` later completes,
+`complete()`'s dependent-release calls `place(runningTask)` and re-queues it. R11 confirms
+`invariants()` stays green throughout — `place()` overwrites status to READY, so the double-owned
+task is structurally consistent and semantically dispatched twice.
+
+The submission documents this as intended semantics (crossmodel probe P4: "updating a RUNNING task
+re-schedules it rather than losing it") and the October cross-model table indeed rewarded VeriLoop/
+Coder390 for *not* doing this. Re-queueing may be a defensible "recall" idiom — but nothing marks
+the first dispatch as recalled, so an executor holding the task and a second executor popping it
+run the same work concurrently. That is the base model's claim-a-blocked-task failure reflected in
+a mirror: wrong work handed out, just duplicated instead of premature.
+
+### G3 — no input validation; heap `has()` lies out-of-bounds (Minor)
+
+```
+R5 NaN priority add=NO-THROW prio=0 status=1; fractional/NaN due add=NO-THROW id=1 prio=1 due=NaN status=1 peeks=1,1,1
+R6 has(1)=true has(2)=true has(9999)=true has(-1)=true
+```
+
+`priority: NaN` silently becomes 0 (`Int32Array` coercion); `priority: 1.9` truncates to 1; `due:
+NaN` fails the `due > clock` test and lands in READY, executable immediately. Every other
+submission in the field validates finiteness at admission. Separately, `IndexedHeap.has()` compares
+`pos[id] !== -1` with no bounds check, so any out-of-range id (including -1) reads as present —
+latent only, since scheduler-internal ids are always in-range, but the exported heap contradicts
+its own contract.
+
+### Passing probes (for the record)
+
+`R7` removing an edge to a CANCELLED dep decrements and re-queues correctly;
+`R8` double `complete()` releases dependents exactly once (`doneCount` stays 1);
+`R10` monotone clock: promotion at t=100 remains visible to a t=0 query (documented semantics);
+plus the model's own P1 (dep-on-DONE no-op), P2 (cancel-RUNNING rejected), P2b (complete-CANCELLED
+rejected, dependents stay blocked), P3 (peek idempotent), P5 (post-hoc cycle through RUNNING
+rejected), P6 (invariants detectable), P7 (no starvation after 2,000 cancels at 50k scale) —
+all reproduced green under `npm test` (57/57).
+
+---
+
 ## Scoring summary
 
 | Model | Complete | Correct | Prod-ready | Tests | Edge | Scale | Total /30 |
@@ -491,6 +822,8 @@ idempotent on terminal states; `C15` `addDependency` on a terminal task rejected
 | **VeriLoop-E2-oQ4e** | 5 | 4 | 4.5 | 5 | 4.5 | 5 | **28.5** |
 | **Qwen3.8-27B-Coder390-…-DFlash2** | 5 | 4.5 | 5 | 4 | 4.5 | 5 | **28.5** |
 | Qwen3.8-27B-oQ4e-mtp (base) | 5 | 3.5 | 3.5 | 4 | 4 | 3 | **26.5** |
+| Qwen4-35B-A3B-4.5bpw (added 2026-12-07) | 5 | 4 | 4.5 | 4.5 | 4.5 | 5 | **27.5** |
+| Qwen 3.8 Flash Next (added 2026-12-07) | 5 | 3.5 | 4 | 4.5 | 4 | 5 | **26.0** |
 
 **Headline.** Both fine-tunes tie at **28.5**, beating the base model by 2.0 points, and they win
 along the same axis: both replace the base model's O(n) linear-scan `heap.remove()` with an O(log n)
@@ -522,6 +855,27 @@ The tie is honest: VeriLoop's 1.7× memory advantage and 2.2× drain advantage a
 Coder390's correctness edge on the two cases that broke the others. If forced to pick one for
 production, Coder390's correctness and operational surface edge out VeriLoop's performance lead —
 but VeriLoop's `complete`-path correctness is one bug fix away from being clearly ahead.
+
+**Qwen4-35B-A3B addendum (2026-12-07).** Qwen4 slots in third at **27.5** — 1.0 behind the tied
+leaders, 1.0 ahead of the base. It is the most production-polished artifact in the field (differential
+testing vs a naive reference, a genuine independent `validate()` audit, leanest memory at 233MB) and
+the only submission whose defect is in the *documentation's proof* rather than the code's logic:
+batch `addTasks` admits cycles its architecture document proves impossible (F1). Anchored the same
+way as VeriLoop's V1 (one major silent-deadlock class → Correctness 4), it also loses half a point of
+test confidence for naming a test "rejects … cycles atomically" that never exercises a mutual cycle.
+The fix is a phase-1 subgraph cycle check; with it, Qwen4 would contend for first. Cross-model note:
+Qwen4 is a 35B-A3B MoE, not a 27B fine-tune, so its serving speed (77.1 tok/s generation, 85-minute
+run) reflects a different active-parameter class — the *code-quality* comparison is like-for-like,
+the serving comparison is not.
+
+**Qwen 3.8 Flash Next addendum (2026-12-07).** Flash Next finishes last at **26.0** — 0.5 behind the
+base model it most resembles in failure shape — despite being the fastest submission ever measured
+here (1M drain 0.36s vs VeriLoop's 1.84s; its own 69ms 1M-add claim reproduced to the millisecond).
+Speed was never its problem: `complete()` accepts any state (G1) and RUNNING tasks can be dispatched
+twice (G2), the same dispatch-integrity class that sank the base model's Correctness score. Its
+oracle-backed cycle detection and permanent cross-model probe suite are genuinely best-in-class —
+which makes the two unguarded state transitions stand out more, not less. Serving stats are `n/a`:
+it never ran in run-2 and no archived session records its October quant-run tokens.
 
 **Score revision note.** Run-2 recorded 28.5/30 (Correctness 5, Prod-ready 4.5, Scalability 4).
 Re-verification under targeted probes does not support those numbers. Correctness cannot be 5/5 when
@@ -565,6 +919,33 @@ re-verified baseline, since the artifact is byte-identical.
 
 - Apple M3 Max, 64 GB, macOS 26.7.1
 - Node v22.23.1 · vitest 2.1.9 · TypeScript 5.6
+- Qwen4-35B-A3B verification (2026-12-07): Node v24.22.0 · vitest 5.1.2 · TypeScript 7.0.2
+  (the submission's own toolchain). Benchmark load average 5.4 → 5.8 (desktop baseline:
+  WindowServer/Hermes/Defender); oMLX server idle (<1% CPU) throughout — generation had finished.
+  50k-drain trials were tight (0.053/0.054/0.055s), indicating no material load contamination.
+
+## Continuation — 2026-12-07 (Qwen4-35B-A3B-4.5bpw)
+
+- Scope: Qwen4-35B-A3B only (`Qwen 3.8 Flash Next/` remains unreviewed, pending a future pass).
+- Same harness as October: own suite first (**92/92 pass**, 8.5s, 1M stress included), strict
+  `tsc --noEmit` on src **and** tests (**0 errors**), 16 reviewer probes (Q1–Q16; deleted after
+  use), shared benchmark workload (1M add / post-GC `heapUsed` / 50k drain ×3 median / 100k diamond
+  / 1M drain), submission re-diffed pristine afterwards (`diff -rq` vs pre-review snapshot, exit 0).
+- Result: **27.5/30** (Complete 5 · Correct 4 · Prod-ready 4.5 · Tests 4.5 · Edge 4.5 · Scale 5).
+  One Major defect (F1, batch-add cycle acceptance) and one Minor (F2, reentrant-callback
+  `TypeError`). Serving stats as supplied by the user from the oMLX dashboard: 85 mins · 11.1M
+  prefill · 10.8M cached (97.7%) · 814.2 tok/s prompt processing excl. cached · 77.1 tok/s generation.
+- Published to GitHub: github.com/hermitdave/h2h-qwen3.8 (2026-12-07, with the Flash Next add below).
+- **Qwen 3.8 Flash Next (same day, second add): 26.0/30** — Complete 5 · Correct 3.5 ·
+  Prod-ready 4 · Tests 4.5 · Edge 4 · Scale 5. Own suite 57/57 (tsc + node:test, scale gates
+  included), `tsc --noEmit` 0 errors. 11 reviewer probes: G1 `complete()` fabricates execution
+  from READY/PENDING (Major), G2 RUNNING tasks re-queued by `setDue`/`addDependency` and dispatched
+  twice (Major, documented-as-intended P4 semantics), G3 NaN coercion + heap `has()` OOB (Minor).
+  Its model-claimed bench reproduced (add 69ms claimed/measured; drain 1441ms at loadavg 5.7);
+  reviewer bench: 1M add 0.026s · 117MB RSS @1M · 50k drain 0.010s · diamond 0.035s · 1M drain
+  0.36s — fastest in field. Serving `n/a` (never-ran in run-2; no archived stats — see PROGRESS.md).
+  Submission re-diffed pristine (exit 0). Both 2026-12-07 additions published to
+  github.com/hermitdave/h2h-qwen3.8 the same day.
 
 ## Credits
 

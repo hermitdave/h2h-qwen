@@ -1,0 +1,15 @@
+{
+  "name": "million-task-scheduler",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Production-grade in-memory task scheduler for 1M tasks: priorities, execution timestamps, dependency tracking, cycle detection, dynamic updates, O(1)/O(log n) next-executable retrieval.",
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/tests/scheduler.test.js dist/tests/crossmodel.test.js dist/tests/scale.test.js",
+    "bench": "tsc && node dist/src/bench.js"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^5.6.3"
+  }
+}

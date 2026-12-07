@@ -10,13 +10,24 @@ workload.
 The base model was re-run from a byte-identical copy of its earlier submission, so any score movement
 is attributable to the fine-tune — not to harness drift.
 
+**Update 2026-12-07:** a fourth submission, **Qwen4-35B-A3B-4.5bpw** (a different base model — Qwen4
+35B-A3B MoE, not a 27B fine-tune), was reviewed under the identical prompt and harness. It scores
+**27.5/30** — third overall — with the leanest memory in the field and one major defect: its batch
+admission silently accepts dependency cycles its own architecture document "proves" impossible.
+
+**Also added 2026-12-07:** **Qwen 3.8 Flash Next** — the fastest submission ever measured here
+(1M drain 0.36s) — scores **26.0/30**, last overall: its `complete()` fabricates execution from any
+state and updates can dispatch a RUNNING task twice. Speed was never its problem.
+
 ## Final Leaderboard
 
 | # | Model | Score /30 | Tests | tsc | 1M drain | 1M memory | Notes |
 |---|-------|-----------|-------|-----|----------|-----------|-------|
-| 🥇 | **VeriLoop-E2-oQ4e** | **28.5** | 104/104 ✅ | 0 err | **1.84s** | **362MB** | Fastest and leanest; 401-line README. One major bug: completed-dependency deadlock |
+| 🥇 | **VeriLoop-E2-oQ4e** | **28.5** | 104/104 ✅ | 0 err | 1.84s | 362MB | Fastest of the October three; 401-line README. One major bug: completed-dependency deadlock |
 | 🥇 | **Qwen3.8-27B-Coder390-…-DFlash2** | **28.5** | 49/49 ✅ | 0 err | 4.08s | 664MB | 15/16 probes pass (highest); only submission to get completed-deps right. Slowest add |
-| 🥉 | Qwen3.8-27B-oQ4e-mtp (base) | 26.5 | 56/56 ✅ | 0 err | not attempted | 610MB | 6 confirmed defects; O(n²) drain path |
+| 🥉 | **Qwen4-35B-A3B-4.5bpw** | 27.5 | 92/92 ✅ | 0 err | 3.08s | 233MB | Lean heap memory; strongest test design (differential vs naive reference). One major bug: batch-add cycles silently accepted |
+| 4 | Qwen3.8-27B-oQ4e-mtp (base) | 26.5 | 56/56 ✅ | 0 err | not attempted | 610MB | 6 confirmed defects; O(n²) drain path |
+| 5 | **Qwen 3.8 Flash Next** | 26.0 | 57/57 ✅ | 0 err | **0.36s** | **117MB RSS** | Fastest in field by 3–7×; oracle-verified cycles. Two major bugs: `complete()` fabricates execution; RUNNING tasks dispatch twice |
 
 Scoring: six categories × 5 points (completeness, correctness, production-readiness, test coverage,
 edge cases, scalability). Full per-model analysis with every bug trace and raw probe output:
@@ -29,14 +40,19 @@ O(log n) handle-based structure, turning an O(n²) drain into a linear one. The 
 merely slower — it needs **31.7 seconds** to drain 100,000 tasks where the fine-tunes need 0.1–0.2
 seconds.
 
-| Workload | Base | Coder390 | VeriLoop-E2 |
-|---|---|---|---|
-| 1M add | **0.78s** (1289k ops/s) | 1.88s (532k ops/s) | 0.80s (1245k ops/s) |
-| 1M `heapUsed` | 610MB | 664MB | **362MB** |
-| 10k retrieve | 0.001s | 0.015s | 0.001s |
-| 50k all-due drain | 7.96s (6k ops/s) | 0.09s (541k ops/s) | **0.04s** (1207k ops/s) |
-| 100k diamond drain | 31.7s | 0.2s | **0.1s** |
-| 1M full drain | not attempted | 4.08s (245k ops/s) | **1.84s** (544k ops/s) |
+| Workload | Base | Coder390 | VeriLoop-E2 | Qwen4-35B-A3B | Qwen 3.8 Flash Next |
+|---|---|---|---|---|---|
+| 1M add | **0.78s** (1289k ops/s) | 1.88s (532k ops/s) | 0.80s (1245k ops/s) | 0.88s (~1130k ops/s) | **0.026s** (~38M ops/s) |
+| 1M `heapUsed` | 610MB | 664MB | 362MB | 233MB | **117MB RSS** (16MB heap; SoA off-heap) |
+| 10k retrieve | 0.001s | 0.015s | 0.001s | — | — |
+| 50k all-due drain | 7.96s (6k ops/s) | 0.09s (541k ops/s) | 0.04s (1207k ops/s) | 0.054s (~920k ops/s) | **0.010s** (~4.8M ops/s) |
+| 100k diamond drain | 31.7s | 0.2s | 0.1s | 0.18s | **0.035s** |
+| 1M full drain | not attempted | 4.08s (245k ops/s) | 1.84s (544k ops/s) | 3.08s (~325k ops/s) | **0.36s** (~2.7M ops/s) |
+
+Qwen4 column measured 2026-12-07 (load average 5.4–5.8 desktop baseline, oMLX idle; its 50k-drain
+trials were 0.053/0.054/0.055s). Its 1M figures are due-now, dependency-free tasks. Flash Next
+measured the same day (its own bench claims reproduced: 1M add 69ms claimed/measured); its memory
+figure is process RSS because its struct-of-arrays storage lives outside the V8 heap.
 
 The two fine-tunes take different routes to the same fix:
 
@@ -49,17 +65,20 @@ The two fine-tunes take different routes to the same fix:
 
 Each submission fails on something different, which is the most interesting result of the run.
 
-| Case | Base | VeriLoop-E2 | Coder390 |
-|---|---|---|---|
-| Dependency on an already-COMPLETED task | ✓ | **✗ silently deadlocks** | **✓** |
-| Cancel an in-flight task | ✗ allowed, orphans it | allowed | **✓ rejected** |
-| Repeated peek is idempotent | ✗ rotates (`a,b,a`) | **✓** | **✓** |
-| Update while RUNNING re-schedules | ✗ | **✓** | **✓** |
-| Cycle via post-hoc dependency edit | **✗ creates a real cycle** | **✓ rejected** | **✓ rejected** |
+| Case | Base | VeriLoop-E2 | Coder390 | Qwen4-35B-A3B | Qwen 3.8 Flash Next |
+|---|---|---|---|---|---|
+| Dependency on an already-COMPLETED task | ✓ | **✗ silently deadlocks** | **✓** | rejected (`TASK_NOT_FOUND`, purge policy) | **✓** no-op, stays executable |
+| Cancel an in-flight task | ✗ allowed, orphans it | allowed | **✓ rejected** | allowed (documented; resolves dependents) | **✓ rejected** |
+| Repeated peek is idempotent | ✗ rotates (`a,b,a`) | **✓** | **✓** | **✓** | **✓** |
+| Update while RUNNING re-schedules | ✗ | **✓** | **✓** | **✓ rejected** (`INVALID_STATE`) | **✗ re-queues — task can dispatch twice** |
+| Cycle via post-hoc dependency edit | **✗ creates a real cycle** | **✓ rejected** | **✓ rejected** | **✓ rejected** with cycle path | **✓ rejected** (oracle-verified) |
+| Cycle via batch add (`addTasks` A↔B) | — | — | — | **✗ silently creates a real cycle** | n/a — no batch API |
 
 The base model's failures are the most serious in kind: `claimTask()` hands out blocked tasks, and a
 genuine dependency cycle can be created by calling `addDependency()` on a running task — the guard is
-gated on `QUEUED || READY` and silently skipped for every other live state.
+gated on `QUEUED || READY` and silently skipped for every other live state. Qwen4-35B-A3B reaches the
+same cyclic-graph state by a newer road: batch admission, whose "new nodes cannot cycle" proof
+(ARCHITECTURE §4.3) silently assumes nodes are added one at a time. (— = case not probed for that model.)
 
 ## Why the Tie at 28.5 Is Real
 
@@ -111,6 +130,24 @@ recorded the base model's diamond drain at 73.5s (vs 31.7s clean) and one test f
 machine load — Microsoft Defender at 275% CPU, oMLX at 33%. Every figure published here was measured
 on an idle machine with load average recorded either side.
 
+**6. A proof is only as good as its unstated assumptions.** Qwen4-35B-A3B (added 2026-12-07) ships the
+strongest engineering in the field — differential tests against a naive reference implementation, a
+`validate()` that independently recomputes every invariant, subtraction-free comparators, the leanest
+memory at 233MB — plus a formal-sounding proof (ARCHITECTURE §4.3) that admission can never create a
+cycle. The proof forgets that its own batch API adds nodes two at a time: `addTasks` with A waiting
+on B and B waiting on A is silently accepted and deadlocks forever, `validate()` green throughout.
+Every October submission guarded the insert path and missed an update path; Qwen4 guarded both paths
+and missed the assumption underneath them. (Its serving speed — 77.1 tok/s generation, 85 minutes —
+reflects a 35B-A3B MoE, a different active-parameter class from the 27B field; the code-quality
+comparison is like-for-like, the serving comparison is not.)
+
+**7. Fastest ≠ safest.** Qwen 3.8 Flash Next (added 2026-12-07) drains 1M tasks in 0.36s — five
+times faster than the October leader — with oracle-verified cycle detection and benchmark claims
+that reproduce to the millisecond. It still finishes last: `complete()` happily fabricates
+execution for tasks that never ran, and a `setDue` on a RUNNING task quietly puts it back in the
+ready queue to be dispatched a second time. Every generation now has its own dispatch-integrity
+failure mode; they just keep moving.
+
 ## Serving Statistics
 
 | Model | Duration | Prefill | Cached | Cache Eff. | Avg TPS | Gen TPS |
@@ -118,6 +155,11 @@ on an idle machine with load average recorded either side.
 | VeriLoop-E2-oQ4e | 2.5h | 3.71M | 3.60M | 97.1% | 143.7 | 16.6 |
 | Qwen3.8-27B-Coder390-…-DFlash2 | 2.45h | 5.47M | 5.32M | 97.1% | 92.6 | 18.0 |
 | Qwen3.8-27B-oQ4e-mtp (base) | 8h | 22.26M | 21.16M | 95.0% | 74.6 | 12.6 |
+| Qwen4-35B-A3B-4.5bpw | 85 mins | 11.1M | 10.8M | 97.7% | 814.2 | 77.1 |
+| Qwen 3.8 Flash Next | n/a | n/a | n/a | n/a | n/a | n/a |
+
+(Qwen4 "Avg TPS" is prompt processing excluding cached tokens, per the oMLX dashboard. Flash Next
+never ran in run-2 and no archived session records its October quant-run tokens — serving `n/a`.)
 
 ## The Prompt
 
@@ -138,7 +180,9 @@ Full text: [PROMPT.md](PROMPT.md)
 └── submissions/        # Each model's output, verbatim (node_modules stripped)
     ├── Qwen3.8-27B-oQ4e-mtp/                  # base model
     ├── VeriLoop-E2-oQ4e/                      # fine-tune
-    └── Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/
+    ├── Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/
+    ├── Qwen4-35B-A3B-4.5bpw/                  # Qwen4 35B-A3B (added 2026-12-07)
+    └── Qwen 3.8 Flash Next/                   # added 2026-12-07
 ```
 
 ## Methodology
