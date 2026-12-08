@@ -1068,7 +1068,7 @@ re-verified baseline, since the artifact is byte-identical.
   One Major defect (F1, batch-add cycle acceptance) and one Minor (F2, reentrant-callback
   `TypeError`). Serving stats as supplied by the user from the oMLX dashboard: 85 mins · 11.1M
   prefill · 10.8M cached (97.7%) · 814.2 tok/s prompt processing excl. cached · 77.1 tok/s generation.
-- Published to GitHub: github.com/hermitdave/h2h-qwen3.8 (2026-12-07, with the Flash Next add below).
+- Published to GitHub: github.com/hermitdave/h2h-qwen (2026-12-07, with the Flash Next add below; repo renamed from h2h-qwen3.8 on 2026-12-08).
 - **Qwen 3.8 Flash Next (same day, second add): 26.0/30** — Complete 5 · Correct 3.5 ·
   Prod-ready 4 · Tests 4.5 · Edge 4 · Scale 5. Own suite 57/57 (tsc + node:test, scale gates
   included), `tsc --noEmit` 0 errors. 11 reviewer probes: G1 `complete()` fabricates execution
@@ -1078,7 +1078,7 @@ re-verified baseline, since the artifact is byte-identical.
   reviewer bench: 1M add 0.026s · 117MB RSS @1M · 50k drain 0.010s · diamond 0.035s · 1M drain
   0.36s — fastest in field. Serving `n/a` (never-ran in run-2; no archived stats — see PROGRESS.md).
   Submission re-diffed pristine (exit 0). Both 2026-12-07 additions published to
-  github.com/hermitdave/h2h-qwen3.8 the same day.
+  github.com/hermitdave/h2h-qwen the same day.
 
 - **Qwen4-35B-A3B-6.5bpw (2026-12-08, third add): 27.5/30** — Complete 5 · Correct 4 ·
   Prod-ready 4.5 · Tests 4.5 · Edge 4.5 · Scale 5 (tied 3rd with the 4.5bpw generation).
