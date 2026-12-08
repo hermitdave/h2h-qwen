@@ -19,6 +19,10 @@ admission silently accepts dependency cycles its own architecture document "prov
 (1M drain 0.36s) — scores **26.0/30**, last overall: its `complete()` fabricates execution from any
 state and updates can dispatch a RUNNING task twice. Speed was never its problem.
 
+**Also added 2026-12-08:** **Qwen4-35B-A3B-6.5bpw** — a fresh generation from the same base at higher
+bitwidth — ties its 4.5bpw sibling at **27.5/30** with a different single defect: removing an edge
+to an already-completed prerequisite under-blocks the dependent (releases it early).
+
 ## Final Leaderboard
 
 | # | Model | Score /30 | Tests | tsc | 1M drain | 1M memory | Notes |
@@ -26,8 +30,9 @@ state and updates can dispatch a RUNNING task twice. Speed was never its problem
 | 🥇 | **VeriLoop-E2-oQ4e** | **28.5** | 104/104 ✅ | 0 err | 1.84s | 362MB | Fastest of the October three; 401-line README. One major bug: completed-dependency deadlock |
 | 🥇 | **Qwen3.8-27B-Coder390-…-DFlash2** | **28.5** | 49/49 ✅ | 0 err | 4.08s | 664MB | 15/16 probes pass (highest); only submission to get completed-deps right. Slowest add |
 | 🥉 | **Qwen4-35B-A3B-4.5bpw** | 27.5 | 92/92 ✅ | 0 err | 3.08s | 233MB | Lean heap memory; strongest test design (differential vs naive reference). One major bug: batch-add cycles silently accepted |
-| 4 | Qwen3.8-27B-oQ4e-mtp (base) | 26.5 | 56/56 ✅ | 0 err | not attempted | 610MB | 6 confirmed defects; O(n²) drain path |
-| 5 | **Qwen 3.8 Flash Next** | 26.0 | 57/57 ✅ | 0 err | **0.36s** | **117MB RSS** | Fastest in field by 3–7×; oracle-verified cycles. Two major bugs: `complete()` fabricates execution; RUNNING tasks dispatch twice |
+| 4 | **Qwen4-35B-A3B-6.5bpw** | 27.5 | 95/95 ✅ | 0 err | 2.25s | 279MB | Oracle fuzz + async TaskRunner. One major bug: completed-dep removal under-blocks dependents |
+| 5 | Qwen3.8-27B-oQ4e-mtp (base) | 26.5 | 56/56 ✅ | 0 err | not attempted | 610MB | 6 confirmed defects; O(n²) drain path |
+| 6 | **Qwen 3.8 Flash Next** | 26.0 | 57/57 ✅ | 0 err | **0.36s** | **117MB RSS** | Fastest in field by 3–7×; oracle-verified cycles. Two major bugs: `complete()` fabricates execution; RUNNING tasks dispatch twice |
 
 Scoring: six categories × 5 points (completeness, correctness, production-readiness, test coverage,
 edge cases, scalability). Full per-model analysis with every bug trace and raw probe output:
@@ -40,14 +45,14 @@ O(log n) handle-based structure, turning an O(n²) drain into a linear one. The 
 merely slower — it needs **31.7 seconds** to drain 100,000 tasks where the fine-tunes need 0.1–0.2
 seconds.
 
-| Workload | Base | Coder390 | VeriLoop-E2 | Qwen4-35B-A3B | Qwen 3.8 Flash Next |
-|---|---|---|---|---|---|
-| 1M add | **0.78s** (1289k ops/s) | 1.88s (532k ops/s) | 0.80s (1245k ops/s) | 0.88s (~1130k ops/s) | **0.026s** (~38M ops/s) |
-| 1M `heapUsed` | 610MB | 664MB | 362MB | 233MB | **117MB RSS** (16MB heap; SoA off-heap) |
-| 10k retrieve | 0.001s | 0.015s | 0.001s | — | — |
-| 50k all-due drain | 7.96s (6k ops/s) | 0.09s (541k ops/s) | 0.04s (1207k ops/s) | 0.054s (~920k ops/s) | **0.010s** (~4.8M ops/s) |
-| 100k diamond drain | 31.7s | 0.2s | 0.1s | 0.18s | **0.035s** |
-| 1M full drain | not attempted | 4.08s (245k ops/s) | 1.84s (544k ops/s) | 3.08s (~325k ops/s) | **0.36s** (~2.7M ops/s) |
+| Workload | Base | Coder390 | VeriLoop-E2 | Qwen4-35B-A3B | Qwen 3.8 Flash Next | Qwen4-6.5bpw |
+|---|---|---|---|---|---|---|
+| 1M add | **0.78s** (1289k ops/s) | 1.88s (532k ops/s) | 0.80s (1245k ops/s) | 0.88s (~1130k ops/s) | **0.026s** (~38M ops/s) | 0.81s (~1230k ops/s) |
+| 1M `heapUsed` | 610MB | 664MB | 362MB | 233MB | **117MB RSS** (16MB heap; SoA off-heap) | 279MB |
+| 10k retrieve | 0.001s | 0.015s | 0.001s | — | — | — |
+| 50k all-due drain | 7.96s (6k ops/s) | 0.09s (541k ops/s) | 0.04s (1207k ops/s) | 0.054s (~920k ops/s) | **0.010s** (~4.8M ops/s) | 0.045s (~1110k ops/s) |
+| 100k diamond drain | 31.7s | 0.2s | 0.1s | 0.18s | **0.035s** | 0.094s |
+| 1M full drain | not attempted | 4.08s (245k ops/s) | 1.84s (544k ops/s) | 3.08s (~325k ops/s) | **0.36s** (~2.7M ops/s) | 2.25s (~444k ops/s) |
 
 Qwen4 column measured 2026-12-07 (load average 5.4–5.8 desktop baseline, oMLX idle; its 50k-drain
 trials were 0.053/0.054/0.055s). Its 1M figures are due-now, dependency-free tasks. Flash Next
@@ -65,14 +70,15 @@ The two fine-tunes take different routes to the same fix:
 
 Each submission fails on something different, which is the most interesting result of the run.
 
-| Case | Base | VeriLoop-E2 | Coder390 | Qwen4-35B-A3B | Qwen 3.8 Flash Next |
-|---|---|---|---|---|---|
-| Dependency on an already-COMPLETED task | ✓ | **✗ silently deadlocks** | **✓** | rejected (`TASK_NOT_FOUND`, purge policy) | **✓** no-op, stays executable |
-| Cancel an in-flight task | ✗ allowed, orphans it | allowed | **✓ rejected** | allowed (documented; resolves dependents) | **✓ rejected** |
-| Repeated peek is idempotent | ✗ rotates (`a,b,a`) | **✓** | **✓** | **✓** | **✓** |
-| Update while RUNNING re-schedules | ✗ | **✓** | **✓** | **✓ rejected** (`INVALID_STATE`) | **✗ re-queues — task can dispatch twice** |
-| Cycle via post-hoc dependency edit | **✗ creates a real cycle** | **✓ rejected** | **✓ rejected** | **✓ rejected** with cycle path | **✓ rejected** (oracle-verified) |
-| Cycle via batch add (`addTasks` A↔B) | — | — | — | **✗ silently creates a real cycle** | n/a — no batch API |
+| Case | Base | VeriLoop-E2 | Coder390 | Qwen4-35B-A3B | Qwen 3.8 Flash Next | Qwen4-6.5bpw |
+|---|---|---|---|---|---|---|
+| Dependency on an already-COMPLETED task | ✓ | **✗ silently deadlocks** | **✓** | rejected (`TASK_NOT_FOUND`, purge policy) | **✓** no-op, stays executable | rejected (`DependencyError`) |
+| Cancel an in-flight task | ✗ allowed, orphans it | allowed | **✓ rejected** | allowed (documented; resolves dependents) | **✓ rejected** | allowed (documented; runner routes to `onStateError`) |
+| Repeated peek is idempotent | ✗ rotates (`a,b,a`) | **✓** | **✓** | **✓** | **✓** | **✓** |
+| Update while RUNNING re-schedules | ✗ | **✓** | **✓** | **✓ rejected** (`INVALID_STATE`) | **✗ re-queues — task can dispatch twice** | **✓** cannot re-queue |
+| Cycle via post-hoc dependency edit | **✗ creates a real cycle** | **✓ rejected** | **✓ rejected** | **✓ rejected** with cycle path | **✓ rejected** (oracle-verified) | **✓ rejected** atomically |
+| Cycle via batch add (`addTasks` A↔B) | — | — | — | **✗ silently creates a real cycle** | n/a — no batch API | n/a — no batch add |
+| Remove edge to a COMPLETED dep | — | — | — | n/a — no `removeDependency` | **✓** handled (no double-decrement) | **✗ under-blocks — dependent releases early** |
 
 The base model's failures are the most serious in kind: `claimTask()` hands out blocked tasks, and a
 genuine dependency cycle can be created by calling `addDependency()` on a running task — the guard is
@@ -148,6 +154,14 @@ execution for tasks that never ran, and a `setDue` on a RUNNING task quietly put
 ready queue to be dispatched a second time. Every generation now has its own dispatch-integrity
 failure mode; they just keep moving.
 
+**8. An oracle only proves the operations you feed it.** Both Qwen4 generations ship serious
+oracle testing — differential vs a naive reference (4.5bpw), per-op fuzz with ready-order checks
+(6.5bpw) — and both shipped exactly one major defect, in exactly the operation their generators
+filtered out: mutual batch-add cycles (4.5bpw, sequential-only adds) and completed-dep removal
+(6.5bpw, generator removes only non-completed deps). The models' reference implementations were
+right; the op menus were wrong. Adversarial probing still beats property testing at finding what
+the property test was never asked.
+
 ## Serving Statistics
 
 | Model | Duration | Prefill | Cached | Cache Eff. | Avg TPS | Gen TPS |
@@ -157,8 +171,9 @@ failure mode; they just keep moving.
 | Qwen3.8-27B-oQ4e-mtp (base) | 8h | 22.26M | 21.16M | 95.0% | 74.6 | 12.6 |
 | Qwen4-35B-A3B-4.5bpw | 85 mins | 11.1M | 10.8M | 97.7% | 814.2 | 77.1 |
 | Qwen 3.8 Flash Next | n/a | n/a | n/a | n/a | n/a | n/a |
+| Qwen4-35B-A3B-6.5bpw | 75 mins | 11.2M | 11M | 98.7% | 518.3 | 57.7 |
 
-(Qwen4 "Avg TPS" is prompt processing excluding cached tokens, per the oMLX dashboard. Flash Next
+(Qwen4 entries' "Avg TPS" is prompt processing excluding cached tokens, per the oMLX dashboard. Flash Next
 never ran in run-2 and no archived session records its October quant-run tokens — serving `n/a`.)
 
 ## The Prompt
@@ -182,7 +197,8 @@ Full text: [PROMPT.md](PROMPT.md)
     ├── VeriLoop-E2-oQ4e/                      # fine-tune
     ├── Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/
     ├── Qwen4-35B-A3B-4.5bpw/                  # Qwen4 35B-A3B (added 2026-12-07)
-    └── Qwen 3.8 Flash Next/                   # added 2026-12-07
+    ├── Qwen 3.8 Flash Next/                   # added 2026-12-07
+    └── Qwen4-35B-A3B-6.5bpw/                  # added 2026-12-08
 ```
 
 ## Methodology

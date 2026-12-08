@@ -1,0 +1,29 @@
+{
+  "name": "in-memory-task-scheduler",
+  "version": "1.0.0",
+  "description": "Production-ready in-memory task scheduler: 1M+ tasks, priorities, execution timestamps, dependency DAGs, cycle detection, dynamic updates, O(log n) next-executable retrieval.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:scale": "node bench/scale-1m.ts",
+    "bench": "node bench/bench.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

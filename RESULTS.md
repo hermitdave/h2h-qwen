@@ -24,8 +24,9 @@ The run-2 score (28.5/30) stands as published. See "Score revision note" below.
 | 1 | **VeriLoop-E2-oQ4e** | ✅ Done | **104/104 tests** · tsc 0 err | **28.5** | 1M drain **1.84s** · 100k diamond **0.1s** · **362MB** · best README + error taxonomy; completed-dep deadlock bug<br><br>**Serving:** 2.5h · 3.71M prefill · 3.60M cached (97.1%) · 143.7 TPS avg · 16.6 TPS gen |
 | 2 | **Qwen3.8-27B-Coder390-…-DFlash2** | ✅ Done | **49/49 tests** · tsc 0 err | **28.5** | 1M drain **4.08s** · 100k diamond **0.2s** · 664MB · 15/16 probes pass (highest) · best production design; slowest add (1.88s)<br><br>**Serving:** 2.45h · 5.47M prefill · 5.32M cached (97.1%) · 92.6 TPS avg · 18.0 TPS gen |
 | 3 | **Qwen4-35B-A3B-4.5bpw** | ✅ Done | **92/92 tests** · tsc 0 err (src + tests) | **27.5** | Leanest memory **233MB** · 1M add 0.88s · 50k drain 0.054s · 100k diamond 0.18s · 1M drain 3.08s · strongest test design (differential vs naive reference); **batch-add cycles silently accepted** (F1)<br><br>**Serving:** 85 mins · 11.1M prefill · 10.8M cached (97.7%) · 814.2 TPS avg (prompt processing excl. cached) · 77.1 TPS gen |
-| 4 | Qwen3.8-27B-oQ4e-mtp (base) | ✅ Done | **56/56 tests** · tsc 0 err | **26.5** | 6 confirmed bugs incl. claims-blocked-task + cycle creation; 1M add 0.78s · 610MB · 50k drain 7.96s · 100k diamond 31.7s<br><br>**Serving:** 8h · 22.26M prefill · 21.16M cached (95%) · 74.6 TPS avg · 12.6 TPS gen |
-| 5 | **Qwen 3.8 Flash Next** | ✅ Done | **57/57 tests** · tsc 0 err | **26.0** | Fastest in field: 1M drain **0.36s** · 50k drain **0.010s** · diamond **0.035s** · 117MB RSS @1M · oracle-verified cycle detection; **`complete()` fabricates execution; RUNNING tasks can dispatch twice** (G1/G2)<br><br>**Serving:** n/a — recorded never-ran in run-2; Oct-12 quant-run serving stats unrecorded in any archived session |
+| 4 | **Qwen4-35B-A3B-6.5bpw** | ✅ Done | **95/95 tests** · tsc 0 err | **27.5** | 1M add 0.81s · 279MB heap · 50k drain 0.045s · diamond 0.094s · 1M drain 2.25s · oracle fuzz + async TaskRunner; **removing a completed dep under-blocks dependents** (I1)<br><br>**Serving:** 75 mins · 11.2M prefill · 11M cached (98.7%) · 518.3 TPS avg (prompt processing excl. cached) · 57.7 TPS gen |
+| 5 | Qwen3.8-27B-oQ4e-mtp (base) | ✅ Done | **56/56 tests** · tsc 0 err | **26.5** | 6 confirmed bugs incl. claims-blocked-task + cycle creation; 1M add 0.78s · 610MB · 50k drain 7.96s · 100k diamond 31.7s<br><br>**Serving:** 8h · 22.26M prefill · 21.16M cached (95%) · 74.6 TPS avg · 12.6 TPS gen |
+| 6 | **Qwen 3.8 Flash Next** | ✅ Done | **57/57 tests** · tsc 0 err | **26.0** | Fastest in field: 1M drain **0.36s** · 50k drain **0.010s** · diamond **0.035s** · 117MB RSS @1M · oracle-verified cycle detection; **`complete()` fabricates execution; RUNNING tasks can dispatch twice** (G1/G2)<br><br>**Serving:** n/a — recorded never-ran in run-2; Oct-12 quant-run serving stats unrecorded in any archived session |
 
 ---
 
@@ -496,6 +497,69 @@ honest comparator, and even on RSS it leads the field.
 3. **G3 (Minor):** zero input validation (NaN/fractional priorities and dues silently coerce);
    heap `has()` returns `true` for out-of-bounds ids.
 
+### Qwen4-35B-A3B-6.5bpw ✅ (added 2026-12-08)
+
+**Provenance.** Same Qwen4-35B-A3B base as the 4.5bpw entry, higher-bitwidth quant, **fresh
+generation** (not a copy — different architecture: object records + dual indexed heaps + separate
+`graph.ts` cycle utilities + an async `TaskRunner` execution engine; native-TS `node --test`, no
+build step for tests). Prompt verified identical. Serving: 75 mins · 11.2M prefill · 98.7% cache · 518.3 tok/s prompt ·
+57.7 tok/s generation. Reviewed
+under the identical harness: own suite **95/95 pass**, strict `tsc` **0 errors**, 11 reviewer
+probes, shared benchmark (load average 3.5–4.1, oMLX idle); its micro-bench claims reproduced at
+or above stated rates (addTask 1.8M ops/s claimed ~1.5M; claim+complete 809k claimed 725k).
+
+**Completeness: 5/5** — 337-line README (architecture diagram, two-heap rationale, state machine,
+eight numbered design decisions, API/complexity tables, measured scalability, honest limits) plus
+the only async execution engine in the field (`TaskRunner`: bounded concurrency, abort signalling,
+graceful stop, timer-driven wakeup). Every prompt element present, plus events/observability.
+
+**Correctness: 4/5** — One major defect (I1): `removeDependency` decrements
+`remainingDependencies` unconditionally, but a *completed* prerequisite already decremented it at
+completion — removing that edge under-blocks the dependent, which flips to READY while a real
+prerequisite is still outstanding (premature execution; the counter later goes negative). Everything
+else probed correct: dep-on-terminal rejected at admission, cancel/complete state guards, atomic
+multi-dep cycle rejection, RUNNING updates cannot re-queue (H6), extreme priorities exact despite
+subtraction comparators (H8), peek idempotent. One major class → 4/5 anchor, same as its 4.5bpw
+sibling (different defect, same total).
+
+**Production-readiness: 4.5/5** — Six-class typed error hierarchy with context, injectable clock
+(+ manual clock), buffered-flush events (re-entrancy-safe by construction), `TaskRunner` with
+abort/graceful semantics, O(1) stats, `validate()`/`stuckTasks()` diagnostics, validate-then-mutate
+atomicity throughout. Deductions: no admission cap (records retained forever; README acknowledges
+retention-by-design but offers no purge API), and a throwing event listener propagates out of the
+mutating call *after* commit — caller sees failure for a successful op (H9, Minor).
+
+**Test coverage: 4.5/5** — 95 tests: heap structural fuzz (caught a real parent-index off-by-one
+per the README), graph suite to 100k-deep chains, oracle fuzz comparing full state vector *and*
+ready order after every op, runner suite (concurrency, abort, mid-flight cancel). Deduction is
+precise and instructive: the fuzz op generator only ever removes *non-completed* deps
+(`terminal !== Completed` filter), so the oracle — itself correct — never exercises the I1 path.
+Same blind-spot shape as the 4.5bpw sibling's differential suite missing batch cycles.
+
+**Edge cases: 4.5/5** — Clock-backwards tolerance, 2000-fan-in, 5000-deep chains, hub cascades,
+snapshot detachment, whitespace ids, `-0`/float/MAX priorities: handled and tested. Deduction is
+I1 (a catalogued area — "removeDependency" is a headline API — with the completed-dep edge missed)
+plus the listener-throw propagation.
+
+**Scalability: 5/5** — Indexed heaps with O(log n) everything; measured on the shared workload
+(load average ~4.0): 1M add **0.81s** (~1230k ops/s) · 279MB heap post-GC · 50k drain **0.045s**
+median (0.043/0.045/0.045) · 100k diamond **0.094s** · 1M drain **2.25s** (~444k ops/s). Top-tier
+across the board; its own 1M scale harness claims (ingest 414k/s, 555MB heap with edges) are
+consistent with measurement.
+
+**Notable strengths:**
+- The richest production surface in the field: typed errors, events, stats, diagnostics, and a
+  working async runner with cancellation — closest to a shippable library.
+- Validate-then-mutate discipline everywhere; atomic multi-dep cycle rejection with full path.
+- Honest measured claims (micro-bench reproduced at/above stated rates) and a candid limits section.
+- RUNNING-state update safety (H6): the Flash Next G2 hole does not exist here.
+
+**Notable weaknesses:**
+1. **I1 (Major):** `removeDependency` on a completed prerequisite double-decrements the outstanding
+   counter — dependent becomes READY early (and the counter later goes negative).
+2. Throwing event listeners propagate after commit (H9, Minor).
+3. No admission cap / no purge for retained terminal records (documented trade-off, still a cap).
+
 </details>
 
 ---
@@ -815,6 +879,65 @@ all reproduced green under `npm test` (57/57).
 
 ---
 
+## Evidence — Qwen4-35B-A3B-6.5bpw
+
+Eleven reviewer-authored probes against unmodified code; ten passed, one failed on the major defect.
+
+### I1 — `removeDependency` on a completed prerequisite under-blocks the dependent (Major)
+
+```
+H1 beforeRemove remaining=1 state=pending; afterRemove remaining=0 state=ready; peek=b (b still incomplete)
+H2 (control) afterFail remaining=2; afterRemove(failed dep) remaining=1 state=pending
+```
+
+`main` depends on `a` and `b`. Completing `a` decrements `main.remainingDependencies` 2→1
+(correctly). `removeDependency('main','a')` then decrements **again** 1→0 and routes `main` to
+READY — while `b` has not completed. The dependent is now executable ahead of a real prerequisite:
+invariant 3 from the submission's own README ("`remainingDependencies === 0` ⟺ task is unblocked")
+is violated, and when `b` later completes the counter goes to −1, visible in snapshots.
+
+Root cause: `dependencies[]` retains completed edges for history (types.ts: "including completed
+ones"), so the completed edge is still findable and removable — but `removeDependency` splices and
+decrements unconditionally, with no check on whether that dep is already accounted as satisfied.
+The control probe (H2) shows the Failed-dep path is correct (never decremented at fail time, so
+removing it decrements exactly once) — the asymmetry is precisely the Completed case. Flash Next
+handles this exact trap explicitly (its `blocked` counts only unsatisfied deps and removal of a
+DONE edge is a no-counter-change); Qwen4-6.5bpw walks into it.
+
+Why its own oracle missed it: the fuzz op generator filters removal candidates to deps with
+`terminal !== Completed` (fuzz.test.ts:170-180) — the oracle model is correct, but the generator
+never produces the fatal op. Same blind-spot shape as the 4.5bpw sibling (differential suite whose
+add path is sequential-only, missing batch cycles): **two Qwen4 generations, two sophisticated
+oracles, two generator-shaped holes — different each time.**
+
+Fix is one guard: in `removeDependency`, decrement only if the dep's state is not Completed
+(mirror the Failed/Cancelled handling), or track satisfied deps out of `remainingDependencies`
+by construction.
+
+### Minor — throwing listeners propagate after commit
+
+```
+H9 addTask with throwing listener -> listener boom; hasTask(a)=true
+```
+
+Events flush after mutations commit (by design), but a throwing listener escapes the mutating call
+itself: `addTask` throws even though the task was added. Qwen4-4.5bpw swallows listener exceptions
+by contract; here the caller cannot distinguish "rejected" from "committed, observer broke".
+
+### Passing probes (for the record)
+
+`H2` failed-dep removal decrements exactly once; `H3` cancel-RUNNING succeeds (documented state
+diagram; runner routes the late completion to `onStateError`);
+`H4` dep-on-completed at `addTask` → `DependencyError`;
+`H5` `nextExecutableTask` peek idempotent ×3;
+`H6` `updateTask` on RUNNING cannot re-queue or double-dispatch;
+`H7` multi-dep cycle rejection atomic (graph unchanged, task still READY);
+`H8` ±MAX_VALUE priorities order exactly;
+`H10` `completeTask` on SCHEDULED releases dependents (documented "resolve without executing");
+`H11` double-complete → `IllegalTransitionError` (documented strict semantics).
+
+---
+
 ## Scoring summary
 
 | Model | Complete | Correct | Prod-ready | Tests | Edge | Scale | Total /30 |
@@ -824,6 +947,7 @@ all reproduced green under `npm test` (57/57).
 | Qwen3.8-27B-oQ4e-mtp (base) | 5 | 3.5 | 3.5 | 4 | 4 | 3 | **26.5** |
 | Qwen4-35B-A3B-4.5bpw (added 2026-12-07) | 5 | 4 | 4.5 | 4.5 | 4.5 | 5 | **27.5** |
 | Qwen 3.8 Flash Next (added 2026-12-07) | 5 | 3.5 | 4 | 4.5 | 4 | 5 | **26.0** |
+| Qwen4-35B-A3B-6.5bpw (added 2026-12-08) | 5 | 4 | 4.5 | 4.5 | 4.5 | 5 | **27.5** |
 
 **Headline.** Both fine-tunes tie at **28.5**, beating the base model by 2.0 points, and they win
 along the same axis: both replace the base model's O(n) linear-scan `heap.remove()` with an O(log n)
@@ -876,6 +1000,15 @@ twice (G2), the same dispatch-integrity class that sank the base model's Correct
 oracle-backed cycle detection and permanent cross-model probe suite are genuinely best-in-class —
 which makes the two unguarded state transitions stand out more, not less. Serving stats are `n/a`:
 it never ran in run-2 and no archived session records its October quant-run tokens.
+
+**Qwen4-35B-A3B-6.5bpw addendum (2026-12-08).** The 6.5bpw generation ties its 4.5bpw sibling at
+**27.5** with an identical category split — and a *different* single major defect: removing an
+edge to an already-completed prerequisite double-decrements the outstanding counter and releases
+the dependent early (I1). The symmetry is the story: both Qwen4 generations ship sophisticated
+oracle testing, and both oracles' *generators* avoid the fatal operation (sequential-only adds;
+non-completed-only removals). An oracle proves the operations you feed it; it says nothing about
+the ones you filter out. Serving: 75 mins · 57.7 tok/s generation (vs 77.1 tok/s for the 4.5bpw
+generation — same base, heavier quant).
 
 **Score revision note.** Run-2 recorded 28.5/30 (Correctness 5, Prod-ready 4.5, Scalability 4).
 Re-verification under targeted probes does not support those numbers. Correctness cannot be 5/5 when
@@ -946,6 +1079,14 @@ re-verified baseline, since the artifact is byte-identical.
   0.36s — fastest in field. Serving `n/a` (never-ran in run-2; no archived stats — see PROGRESS.md).
   Submission re-diffed pristine (exit 0). Both 2026-12-07 additions published to
   github.com/hermitdave/h2h-qwen3.8 the same day.
+
+- **Qwen4-35B-A3B-6.5bpw (2026-12-08, third add): 27.5/30** — Complete 5 · Correct 4 ·
+  Prod-ready 4.5 · Tests 4.5 · Edge 4.5 · Scale 5 (tied 3rd with the 4.5bpw generation).
+  Own suite 95/95, `tsc` 0 errors, micro-bench claims reproduced at/above rates. 11 probes:
+  I1 `removeDependency` on a completed dep under-blocks dependents (Major; fuzz generator filters
+  exactly those deps out). Reviewer bench (loadavg ~4.0): 1M add 0.81s · 279MB heap · 50k drain
+  0.045s · diamond 0.094s · 1M drain 2.25s. Serving: 75 mins · 11.2M prefill · 11M cached (98.7%) ·
+  518.3 tok/s prompt · 57.7 tok/s gen. Pristine diff exit 0. Published to GitHub 2026-12-08.
 
 ## Credits
 
